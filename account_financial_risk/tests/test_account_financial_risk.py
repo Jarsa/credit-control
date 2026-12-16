@@ -488,3 +488,47 @@ class TestPartnerFinancialRisk(BaseCommon):
         self.assertAlmostEqual(
             self.partner.risk_invoice_open, self.invoice.risk_amount_total_currency
         )
+
+    def test_foreign_currency_invoice_in_company_currency(self):
+        """Amounts of invoices in a foreign currency are taken at their company
+        currency value, not converted again from the invoice currency."""
+        mxn = self.env.ref("base.MXN")
+        usd = self.env.ref("base.USD")
+        mxn.active = True
+        self.cr.execute(
+            "UPDATE res_company SET currency_id = %s WHERE id = %s",
+            [mxn.id, self.company.id],
+        )
+        self.env.invalidate_all()
+        self.env["res.currency.rate"].search(
+            [("currency_id", "in", (mxn | usd).ids)]
+        ).unlink()
+        self.env["res.currency.rate"].create(
+            {
+                "name": "2020-01-01",
+                "currency_id": usd.id,
+                "rate": 1 / 17.0,
+                "company_id": self.company.id,
+            }
+        )
+        self.invoice.write(
+            {
+                "currency_id": usd.id,
+                "invoice_line_ids": [
+                    Command.update(
+                        self.invoice.invoice_line_ids.id,
+                        {"price_unit": 1000.0, "quantity": 1, "tax_ids": False},
+                    )
+                ],
+            }
+        )
+        open_invoice = self.invoice.copy({"invoice_date": self.today})
+        unpaid_invoice = self.invoice.copy(
+            {"invoice_date": self.today - relativedelta(months=1)}
+        )
+        (open_invoice | unpaid_invoice).with_context(bypass_risk=True).action_post()
+        self.assertEqual(self.partner.risk_currency_id, mxn)
+        self.assertAlmostEqual(self.invoice.amount_total_signed, 17000.0)
+        self.assertAlmostEqual(self.partner.risk_invoice_draft, 17000.0)
+        self.assertAlmostEqual(self.partner.risk_invoice_open, 17000.0)
+        self.assertAlmostEqual(self.partner.risk_invoice_unpaid, 17000.0)
